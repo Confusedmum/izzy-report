@@ -148,7 +148,8 @@ let driveReceiptsFolderId = null;
 const driveMonthFolderIds = {}; // { 'June 2026': 'folder-id', ... }
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-const MIME_EXT    = { 'image/jpeg':'.jpg','image/png':'.png','image/gif':'.gif','image/webp':'.webp','image/heic':'.heic','image/heif':'.heif' };
+const MIME_EXT    = { 'image/jpeg':'.jpg','image/png':'.png','image/gif':'.gif','image/webp':'.webp','image/heic':'.heic','image/heif':'.heif','application/pdf':'.pdf' };
+const DECLARATION_SUFFIX = ' MISSING RECEIPT';
 
 function getMonthLabel(txDate) {
   if (!txDate || !/^\d{4}-\d{2}-\d{2}$/.test(txDate)) return 'Unknown';
@@ -156,7 +157,7 @@ function getMonthLabel(txDate) {
   return `${MONTH_NAMES[parseInt(month, 10) - 1]} ${year}`;
 }
 
-function formatReceiptFilename(payee, txDate, mime) {
+function formatReceiptFilename(payee, txDate, mime, suffix = '') {
   const clean = (payee || 'Unknown').replace(/[^\w\s]/g, '').replace(/\s+/g, ' ').trim() || 'Unknown';
   let datePart = '';
   if (txDate && /^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
@@ -164,7 +165,7 @@ function formatReceiptFilename(payee, txDate, mime) {
     datePart = `${day}${month}${year}`;
   }
   const ext = MIME_EXT[mime] || '';
-  return datePart ? `${clean} ${datePart}${ext}` : `${clean}${ext}`;
+  return datePart ? `${clean} ${datePart}${suffix}${ext}` : `${clean}${suffix}${ext}`;
 }
 
 async function getOrCreateReceiptsFolder() {
@@ -579,7 +580,11 @@ app.post('/api/drive/receipt/:txId', requireDrive, async (req, res) => {
     const receiptsFolderId = await getOrCreateReceiptsFolder();
     const monthFolderId    = await getOrCreateMonthFolder(receiptsFolderId, monthLabel);
 
-    const existingId = driveAppState.receipts?.[txId]?.fileId;
+    // If the existing entry is a missing-receipt declaration, don't overwrite
+    // it — create a new file for the real receipt and leave the declaration in
+    // Drive as a record that the receipt turned up later.
+    const existingEntry = driveAppState.receipts?.[txId];
+    const existingId = existingEntry && existingEntry.kind !== 'declaration' ? existingEntry.fileId : null;
     let fileId;
     if (existingId) {
       // Update file content
@@ -649,6 +654,203 @@ app.delete('/api/drive/receipt/:txId', requireDrive, async (req, res) => {
     res.json({ ok: true });
   } catch (e) {
     console.error('Receipt delete error:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ─── Missing receipt declaration ──────────────────────────────────────────────
+// A support worker who has lost (or never got) a receipt fills in a form; the
+// answers are turned into a one-page PDF that is stored in Drive in place of
+// the receipt, and the answers themselves are kept in state.json so the
+// receipt bundle can print them as readable text.
+
+const CURRENCY_SYMBOL = { GBP: '£', EUR: '€', USD: '$' };
+const DECL_MIN = { vendor: 2, purpose: 10, itemDesc: 3, reason: 20 };
+
+function money(n, currency) {
+  return `${CURRENCY_SYMBOL[currency] || ''}${Number(n).toFixed(2)}${CURRENCY_SYMBOL[currency] ? '' : ' ' + (currency || '')}`;
+}
+
+function formatUkDate(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+// Returns { ok: true, decl } with a cleaned copy, or { ok: false, error }.
+function validateDeclaration(input) {
+  const d = input || {};
+  const str = v => (typeof v === 'string' ? v.trim() : '');
+  const errors = [];
+
+  const expenseDate = str(d.expenseDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate)) errors.push('Date of expense is required.');
+  else if (expenseDate > new Date().toISOString().slice(0, 10)) errors.push('Date of expense cannot be in the future.');
+
+  const amount = Math.round(Number(d.amount) * 100) / 100;
+  if (!(amount > 0)) errors.push('Expense amount must be more than zero.');
+
+  const currency = ['GBP', 'EUR', 'USD'].includes(d.currency) ? d.currency : 'GBP';
+
+  const vendor = str(d.vendor);
+  if (vendor.length < DECL_MIN.vendor) errors.push('Name of vendor is required.');
+
+  const purpose = str(d.purpose);
+  if (purpose.length < DECL_MIN.purpose) errors.push(`Purpose of expense must be at least ${DECL_MIN.purpose} characters.`);
+
+  const items = Array.isArray(d.items) ? d.items.map(it => ({
+    description: str(it?.description),
+    price: Math.round(Number(it?.price) * 100) / 100,
+  })).filter(it => it.description || it.price) : [];
+  if (!items.length) errors.push('List at least one item purchased.');
+  items.forEach((it, i) => {
+    if (it.description.length < DECL_MIN.itemDesc) errors.push(`Item ${i + 1}: describe what was bought.`);
+    if (!(it.price > 0)) errors.push(`Item ${i + 1}: enter a price.`);
+  });
+  const itemsTotal = Math.round(items.reduce((s, it) => s + (it.price || 0), 0) * 100) / 100;
+  if (items.length && amount > 0 && Math.abs(itemsTotal - amount) > 0.001) {
+    errors.push(`Item prices add up to ${money(itemsTotal, currency)} but the expense amount is ${money(amount, currency)}.`);
+  }
+
+  const reason = str(d.reason);
+  if (reason.length < DECL_MIN.reason) errors.push(`Reason why there is no receipt must be at least ${DECL_MIN.reason} characters.`);
+
+  const declaredBy = str(d.declaredBy).replace(/\s+/g, ' ');
+  if (!/\S+\s+\S+/.test(declaredBy)) errors.push('Enter your full name (first and last name).');
+
+  if (d.confirmed !== true) errors.push('You must tick the declaration to confirm the information is accurate.');
+
+  if (errors.length) return { ok: false, error: errors.join(' ') };
+  return {
+    ok: true,
+    decl: { expenseDate, amount, currency, vendor, purpose, items, itemsTotal, reason, declaredBy, confirmed: true },
+  };
+}
+
+// Builds the stand-alone A4 declaration PDF stored in Drive.
+async function buildDeclarationPDF(decl) {
+  const doc = new PDFDocument({ size: 'A4', margin: 50 });
+  const chunks = [];
+  doc.on('data', c => chunks.push(c));
+
+  const W = doc.page.width - 100;
+  const label = t => doc.font('Helvetica-Bold').fontSize(10).fillColor('#6b6860').text(t.toUpperCase(), { width: W });
+  const value = t => { doc.font('Helvetica').fontSize(12).fillColor('#1a1916').text(t, { width: W }); doc.moveDown(0.8); };
+
+  doc.rect(50, 45, W, 46).fill('#fef3c7');
+  doc.font('Helvetica-Bold').fontSize(18).fillColor('#92400e').text('MISSING RECEIPT DECLARATION', 62, 55, { width: W - 24 });
+  doc.font('Helvetica').fontSize(10).fillColor('#92400e').text('Submitted in place of a receipt or proof of purchase', 62, 76, { width: W - 24 });
+  doc.y = 110; doc.x = 50;
+
+  label('Date of expense');       value(formatUkDate(decl.expenseDate));
+  label('Expense amount');        value(money(decl.amount, decl.currency));
+  label('Name of vendor');        value(decl.vendor);
+  label('Purpose of expense');    value(decl.purpose);
+
+  label('Items purchased');
+  doc.moveDown(0.3);
+  const priceW = 90;
+  decl.items.forEach(it => {
+    const y = doc.y;
+    doc.font('Helvetica').fontSize(11).fillColor('#1a1916').text(it.description, 50, y, { width: W - priceW - 10 });
+    const yAfter = doc.y;
+    doc.text(money(it.price, decl.currency), 50 + W - priceW, y, { width: priceW, align: 'right' });
+    doc.y = Math.max(yAfter, doc.y) + 3; doc.x = 50;
+  });
+  doc.moveTo(50, doc.y).lineTo(50 + W, doc.y).strokeColor('#c8c5bb').lineWidth(0.5).stroke();
+  doc.y += 4;
+  const ty = doc.y;
+  doc.font('Helvetica-Bold').fontSize(11).text('Total', 50, ty, { width: W - priceW - 10 });
+  doc.text(money(decl.itemsTotal, decl.currency), 50 + W - priceW, ty, { width: priceW, align: 'right' });
+  doc.x = 50; doc.moveDown(1.2);
+
+  label('Reason why there is no receipt'); value(decl.reason);
+
+  // Declaration box
+  doc.moveDown(0.4);
+  const boxY = doc.y;
+  doc.rect(50, boxY, W, 70).strokeColor('#1a1916').lineWidth(0.8).stroke();
+  doc.rect(62, boxY + 14, 12, 12).stroke();
+  doc.moveTo(64.5, boxY + 20).lineTo(67.5, boxY + 23.5).lineTo(72, boxY + 16).lineWidth(1.6).stroke();
+  doc.font('Helvetica-Bold').fontSize(11).fillColor('#1a1916')
+     .text('I confirm the information above is accurate.   YES', 84, boxY + 15, { width: W - 46 });
+  doc.font('Helvetica').fontSize(10).fillColor('#1a1916')
+     .text(`Declared by: ${decl.declaredBy}`, 62, boxY + 36, { width: W - 24 })
+     .text(`Submitted: ${decl.submittedAtDisplay}`, 62, boxY + 50, { width: W - 24 });
+  doc.y = boxY + 86; doc.x = 50;
+
+  // Reference details from the bank record, for the reviewer
+  const ref = decl.transaction || {};
+  const refLines = [
+    `Bank record (YNAB): ${ref.payee || '—'} · ${formatUkDate(ref.date) || '—'} · ${ref.amount != null ? money(ref.amount, ref.currency) : '—'}`,
+  ];
+  if (ref.amount != null && Math.abs(ref.amount - decl.amount) > 0.001) refLines.push('Note: the declared amount differs from the bank record.');
+  if (ref.date && ref.date !== decl.expenseDate) refLines.push('Note: the declared date differs from the bank record date.');
+  doc.font('Helvetica').fontSize(9).fillColor('#6b6860').text(refLines.join('\n'), { width: W });
+
+  await new Promise((resolve, reject) => { doc.on('end', resolve); doc.on('error', reject); doc.end(); });
+  return Buffer.concat(chunks);
+}
+
+// POST /api/drive/declaration/:txId
+// Body: { payee, txDate, txAmount, txCurrency, declaration: {...form answers} }
+app.post('/api/drive/declaration/:txId', requireDrive, async (req, res) => {
+  try {
+    await ensureDriveReady();
+    const { txId } = req.params;
+    const { payee, txDate, txAmount, txCurrency } = req.body || {};
+
+    const existing = driveAppState.receipts?.[txId];
+    if (existing && existing.kind !== 'declaration') {
+      return res.status(409).json({ error: 'This transaction already has a receipt attached. Remove it first if it is wrong.' });
+    }
+
+    const result = validateDeclaration(req.body?.declaration);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+
+    const now = new Date();
+    const decl = {
+      ...result.decl,
+      submittedAt: now.toISOString(),
+      submittedAtDisplay: now.toLocaleString('en-GB', { timeZone: 'Europe/Jersey', dateStyle: 'long', timeStyle: 'short' }),
+      transaction: {
+        payee: payee || '',
+        date: txDate || '',
+        amount: Number.isFinite(Number(txAmount)) ? Math.round(Number(txAmount) * 100) / 100 : null,
+        currency: txCurrency || 'GBP',
+      },
+    };
+
+    const pdfBuf   = await buildDeclarationPDF(decl);
+    const mime     = 'application/pdf';
+    const filename = formatReceiptFilename(payee, txDate, mime, DECLARATION_SUFFIX);
+    const receiptsFolderId = await getOrCreateReceiptsFolder();
+    const monthFolderId    = await getOrCreateMonthFolder(receiptsFolderId, getMonthLabel(txDate));
+
+    const form = new FormData();
+    form.append('metadata', new Blob(
+      [JSON.stringify({ name: filename, parents: [monthFolderId], description: `Missing receipt declaration by ${decl.declaredBy}, submitted ${decl.submittedAt}` })],
+      { type: 'application/json' }
+    ));
+    form.append('file', new Blob([pdfBuf], { type: mime }));
+    const created = await driveFetchJson(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+      { method: 'POST', body: form }
+    );
+
+    // Replacing an earlier declaration for the same transaction — remove the old file.
+    if (existing?.kind === 'declaration' && existing.fileId) {
+      try { await driveFetch(`https://www.googleapis.com/drive/v3/files/${existing.fileId}`, { method: 'DELETE' }); } catch (_) {}
+    }
+
+    if (!driveAppState.receipts) driveAppState.receipts = {};
+    const entry = { fileId: created.id, filename, mime, kind: 'declaration', declaration: decl };
+    driveAppState.receipts[txId] = entry;
+    await saveState();
+    console.log(`Declaration saved for ${txId} by ${decl.declaredBy}: ${filename}`);
+    res.json(entry);
+  } catch (e) {
+    console.error('Declaration error:', e.message);
     res.status(500).json({ error: e.message });
   }
 });
@@ -761,6 +963,60 @@ async function compressImageForPDF(buf, mime) {
   }
 }
 
+// Prints a missing receipt declaration as text inside one grid cell.
+function drawDeclarationCell(doc, receipt, x, y, w, h) {
+  const d = receipt.declaration;
+  const pad = 8;
+  const innerW = w - pad * 2;
+  const bottom = y + h;
+
+  doc.rect(x + 4, y + 4, w - 8, 30).fill('#fef3c7');
+  doc.font('Helvetica-Bold').fontSize(10.5).fillColor('#92400e')
+     .text('MISSING RECEIPT DECLARATION', x + pad, y + 9, { width: innerW, align: 'center' });
+  doc.font('Helvetica').fontSize(7.5).fillColor('#92400e')
+     .text('Submitted in place of a receipt', x + pad, y + 22, { width: innerW, align: 'center' });
+
+  let cy = y + 42;
+  if (!d) {
+    doc.font('Helvetica').fontSize(9).fillColor('#444444')
+       .text(`See declaration file in Drive: ${receipt.filename || ''}`, x + pad, cy, { width: innerW });
+    return;
+  }
+
+  // Writes one block of text, cutting it off with an ellipsis if the cell is full.
+  const write = (text, font, size, color, gapAfter = 3) => {
+    const room = bottom - cy;
+    if (room < size + 2) return false;
+    doc.font(font).fontSize(size);
+    const needed = doc.heightOfString(text, { width: innerW });
+    doc.fillColor(color).text(text, x + pad, cy, { width: innerW, height: Math.min(needed, room), ellipsis: true });
+    cy += Math.min(needed, room) + gapAfter;
+    return needed <= room;
+  };
+  const field = (lbl, val) => {
+    write(lbl.toUpperCase(), 'Helvetica-Bold', 7, '#6b6860', 0.5);
+    write(val, 'Helvetica', 9.5, '#1a1916', 5);
+  };
+
+  field('Date · Amount · Vendor', `${formatUkDate(d.expenseDate)} · ${money(d.amount, d.currency)} · ${d.vendor}`);
+  field('Purpose', d.purpose);
+  write('ITEMS', 'Helvetica-Bold', 7, '#6b6860', 0.5);
+  for (const it of d.items) {
+    if (!write(`• ${it.description} — ${money(it.price, d.currency)}`, 'Helvetica', 9.5, '#1a1916', 1.5)) break;
+  }
+  cy += 3;
+  field('Reason no receipt', d.reason);
+  write(`[X] Confirmed accurate by ${d.declaredBy}, ${d.submittedAtDisplay || ''}`, 'Helvetica-Bold', 9, '#1a1916', 3);
+
+  const ref = d.transaction || {};
+  if (ref.amount != null && Math.abs(ref.amount - d.amount) > 0.001) {
+    write(`Bank record shows ${money(ref.amount, ref.currency)} — differs from declared amount.`, 'Helvetica-Oblique', 8, '#991b1b', 1);
+  }
+  if (ref.date && ref.date !== d.expenseDate) {
+    write(`Bank record date ${formatUkDate(ref.date)} — differs from declared date.`, 'Helvetica-Oblique', 8, '#991b1b', 1);
+  }
+}
+
 // Generates an A4 PDF with a 2×2 receipt grid, page numbers, and a title on
 // page 1.  Images are fetched and embedded one at a time to keep peak RAM low.
 // entries : [{payee, date, receipt}] — only entries with receipt.fileId included
@@ -816,6 +1072,15 @@ async function buildReceiptPDF(period, entries, fetchBuf) {
     const imgAreaH = cellH - LABEL_H - 6;
 
     doc.rect(x, y, cellW, cellH).strokeColor('#d1d0c8').lineWidth(0.5).stroke();
+
+    // Missing receipt declarations are printed as text, not embedded as images.
+    if (receipt.kind === 'declaration' || receipt.mime === 'application/pdf') {
+      drawDeclarationCell(doc, receipt, x, y, cellW, imgAreaH);
+      const dLabel = `#${idx + 1} — ${payee} — ${date} — MISSING RECEIPT`;
+      doc.font('Helvetica').fontSize(9).fillColor('#444444')
+         .text(dLabel, x + 4, y + cellH - LABEL_H + 2, { width: cellW - 8, height: LABEL_H - 4, ellipsis: true });
+      continue;
+    }
 
     // Download → compress → embed → release (one image at a time)
     let imgBuf = null;
@@ -891,7 +1156,14 @@ app.post('/api/drive/receipt-pdf', requireDrive, async (req, res) => {
         const stem = (dot !== -1 ? f.name.slice(0, dot) : f.name).toLowerCase();
         const ext  = dot !== -1 ? f.name.slice(dot) : '';
         const mime = Object.entries(MIME_EXT).find(([, e]) => e === ext)?.[0] || 'image/jpeg';
-        driveFileMap.set(stem, { fileId: f.id, filename: f.name, mime });
+        const declSuffix = DECLARATION_SUFFIX.toLowerCase();
+        if (stem.endsWith(declSuffix)) {
+          // A declaration file — only use it if there's no real receipt for the same key.
+          const key = stem.slice(0, -declSuffix.length);
+          if (!driveFileMap.has(key)) driveFileMap.set(key, { fileId: f.id, filename: f.name, mime, kind: 'declaration' });
+        } else {
+          driveFileMap.set(stem, { fileId: f.id, filename: f.name, mime });
+        }
       }
       console.log(`Found ${driveFileMap.size} file(s) in Drive folder`);
 
@@ -928,7 +1200,8 @@ app.post('/api/drive/receipt-pdf', requireDrive, async (req, res) => {
       receipt: driveAppState.receipts?.[txId] || null,
     })).filter(e => e.receipt?.fileId).sort((a, b) => {
       const dateSortKey = entry => {
-        const name = entry.receipt.filename || '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) return entry.date.replace(/-/g, '');
+        const name = (entry.receipt.filename || '').replace(DECLARATION_SUFFIX, '');
         const stem = name.includes('.') ? name.slice(0, name.lastIndexOf('.')) : name;
         const ddmmyyyy = stem.slice(-8); // last 8 chars of stem
         // Convert DDMMYYYY → YYYYMMDD for lexicographic sort

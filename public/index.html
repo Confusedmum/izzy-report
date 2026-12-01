@@ -114,6 +114,34 @@ td { padding: 8px; vertical-align: top; }
 .modal-preview img { width: 100%; max-height: 160px; object-fit: contain; border-radius: var(--radius); border: 1px solid var(--border); }
 .modal-preview .preview-name { font-size: 11px; color: var(--text-2); margin-top: 4px; text-align: center; }
 .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 1rem; flex-wrap: wrap; }
+.missing-link { display: block; width: 100%; margin-top: 10px; background: var(--warn-bg); color: var(--warn); border-color: #f3d58a; white-space: normal; }
+.missing-link:hover { background: #fde68a; }
+.decl-summary { display: none; margin-top: 1rem; background: var(--warn-bg); color: var(--warn); border-radius: var(--radius); padding: 10px 12px; font-size: 12px; }
+.decl-summary strong { display: block; font-size: 13px; margin-bottom: 4px; }
+.decl-summary a { color: var(--warn); font-weight: 600; }
+#declModal { display: none; position: fixed; inset: 0; background: rgba(26,25,22,0.6); z-index: 310; align-items: flex-start; justify-content: center; padding: 1rem; overflow-y: auto; }
+#declModal.show { display: flex; }
+#declModal .modal-box { max-width: 520px; margin: auto 0; }
+.decl-banner { background: var(--warn-bg); color: var(--warn); border-radius: var(--radius); padding: 10px 12px; font-size: 12px; margin-bottom: 1rem; }
+.decl-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
+.decl-field > label { font-size: 13px; font-weight: 600; color: var(--text); }
+.decl-field .hint { font-size: 11px; color: var(--text-3); }
+.decl-field input[type="text"], .decl-field input[type="date"], .decl-field input[type="number"], .decl-field textarea { width: 100%; font-size: 16px; }
+.decl-field textarea { font-family: var(--sans); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 8px 10px; min-height: 72px; resize: vertical; outline: none; color: var(--text); }
+.decl-field textarea:focus { border-color: var(--accent); }
+.decl-field.invalid input, .decl-field.invalid textarea { border-color: var(--danger); background: var(--danger-bg); }
+.char-count { font-size: 11px; color: var(--text-3); text-align: right; }
+.char-count.short { color: var(--danger); }
+.amount-wrap { display: flex; align-items: center; gap: 6px; }
+.amount-wrap .cur { font-family: var(--mono); font-size: 16px; color: var(--text-2); }
+.item-row { display: grid; grid-template-columns: 1fr 110px 36px; gap: 6px; margin-bottom: 6px; }
+.item-row input { width: 100%; font-size: 16px !important; }
+.item-row button { padding: 6px 0; }
+.items-total { font-size: 12px; color: var(--text-2); display: flex; justify-content: space-between; margin-top: 4px; }
+.items-total.mismatch { color: var(--danger); font-weight: 600; }
+.decl-confirm { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 12px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.decl-confirm input { width: 20px; height: 20px; margin-top: 1px; flex-shrink: 0; }
+.decl-warn { font-size: 12px; color: var(--warn); background: var(--warn-bg); border-radius: var(--radius); padding: 6px 10px; margin-top: 6px; display: none; }
 #loadingOverlay { display: none; position: fixed; inset: 0; background: rgba(245,244,240,0.88); z-index: 200; align-items: center; justify-content: center; flex-direction: column; gap: 12px; }
 #loadingOverlay.show { display: flex; }
 .spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.7s linear infinite; }
@@ -151,10 +179,75 @@ td { padding: 8px; vertical-align: top; }
       <img id="modalPreviewImg" src="" alt="Preview"/>
       <div class="preview-name" id="modalPreviewName"></div>
     </div>
+    <div class="decl-summary" id="modalDeclSummary"></div>
+    <button class="missing-link" id="missingReceiptBtn" onclick="openDeclarationForm()">⚠️ Missing receipt — fill in a declaration instead</button>
     <div class="modal-actions">
       <button onclick="closeReceiptModal()">Cancel</button>
       <button class="danger" id="modalRemoveBtn" style="display:none" onclick="removeCurrentReceipt()">Remove</button>
       <button class="primary" id="modalSaveBtn" onclick="saveModalReceipt()" disabled>Attach</button>
+    </div>
+  </div>
+</div>
+
+<div id="declModal">
+  <div class="modal-box">
+    <div class="modal-title">Missing receipt declaration</div>
+    <div class="modal-sub" id="declTxInfo"></div>
+    <div class="decl-banner">Every question must be answered in full. This declaration is kept in place of the receipt and may be shown to the court.</div>
+
+    <div class="decl-field" id="df-date">
+      <label for="declDate">Date of expense</label>
+      <input type="date" id="declDate"/>
+      <div class="decl-warn" id="declDateWarn"></div>
+    </div>
+
+    <div class="decl-field" id="df-amount">
+      <label for="declAmount">Expense amount</label>
+      <div class="amount-wrap"><span class="cur" id="declCurSym">£</span><input type="number" id="declAmount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"/></div>
+      <div class="decl-warn" id="declAmountWarn"></div>
+    </div>
+
+    <div class="decl-field" id="df-vendor">
+      <label for="declVendor">Name of vendor</label>
+      <span class="hint">The shop, business or person you paid</span>
+      <input type="text" id="declVendor" autocomplete="off"/>
+    </div>
+
+    <div class="decl-field" id="df-purpose">
+      <label for="declPurpose">Purpose of expense</label>
+      <span class="hint">What was it for, and how did it benefit Izzy?</span>
+      <textarea id="declPurpose"></textarea>
+      <div class="char-count" id="declPurposeCount"></div>
+    </div>
+
+    <div class="decl-field" id="df-items">
+      <label>Individual items purchased with individual prices</label>
+      <span class="hint">One line per item. The prices must add up to the expense amount.</span>
+      <div id="declItems"></div>
+      <button type="button" onclick="addDeclItem()" style="align-self:flex-start;">+ Add another item</button>
+      <div class="items-total" id="declItemsTotal"></div>
+    </div>
+
+    <div class="decl-field" id="df-reason">
+      <label for="declReason">Reason why there is no receipt</label>
+      <span class="hint">Explain exactly what happened and what you did to try to get a copy</span>
+      <textarea id="declReason"></textarea>
+      <div class="char-count" id="declReasonCount"></div>
+    </div>
+
+    <div class="decl-field" id="df-name">
+      <label for="declName">Your full name</label>
+      <input type="text" id="declName" autocomplete="name"/>
+    </div>
+
+    <div class="decl-field" id="df-confirm">
+      <label class="decl-confirm"><input type="checkbox" id="declConfirm"/> <span>I confirm the information above is accurate — YES</span></label>
+    </div>
+
+    <div id="declError"></div>
+    <div class="modal-actions">
+      <button onclick="closeDeclarationForm()">Cancel</button>
+      <button class="primary" onclick="submitDeclaration()">Submit declaration</button>
     </div>
   </div>
 </div>
@@ -381,6 +474,19 @@ const Drive = {
     if (!this.state.receipts) this.state.receipts = {};
     this.state.receipts[txId] = { fileId: data.fileId, filename: data.filename || filename };
   },
+
+  async submitDeclaration(txId, payload) {
+    const { res, data } = await apiFetch('/api/drive/declaration/' + txId, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(data.error || 'Could not save declaration');
+    if (!this.state.receipts) this.state.receipts = {};
+    this.state.receipts[txId] = data;
+  },
+
+  isDeclaration(txId) { return this.state.receipts?.[txId]?.kind === 'declaration'; },
 
   async deleteReceipt(txId) {
     await fetch('/api/drive/receipt/' + txId, { method: 'DELETE' });
@@ -704,7 +810,10 @@ function renderTable() {
     const isReported = Drive.isReported(tx.id);
     const amount = Math.abs(tx.amount/1000);
     const s = sym(tx.currency);
-    const receiptBtn = `<span onclick="event.stopPropagation();openReceiptModal('${tx.id}','${(tx.payee_name||'').replace(/'/g,"\\'")}',${hasReceipt})" style="cursor:pointer;font-size:18px;">${hasReceipt?'🧾':'<span style="color:var(--text-3);font-size:20px;">+</span>'}</span>`;
+    const isDecl = Drive.isDeclaration(tx.id);
+    const receiptIcon = isDecl ? '⚠️' : hasReceipt ? '🧾' : '<span style="color:var(--text-3);font-size:20px;">+</span>';
+    const receiptTitle = isDecl ? 'Missing receipt declaration' : hasReceipt ? 'Receipt attached' : 'No receipt yet';
+    const receiptBtn = `<span title="${receiptTitle}" onclick="event.stopPropagation();openReceiptModal('${tx.id}','${(tx.payee_name||'').replace(/'/g,"\\'")}',${hasReceipt})" style="cursor:pointer;font-size:18px;">${receiptIcon}</span>`;
     if (isSplit) {
       html += `<tr class="split-parent${isReported?' reported':''}">
         <td></td><td class="col-date">${tx.date}</td>
@@ -765,10 +874,194 @@ function openReceiptModal(txId, payee, hasExisting) {
   document.getElementById('modalPreview').style.display = 'none';
   document.getElementById('modalFileInput').value = '';
   document.getElementById('modalRemoveBtn').style.display = hasExisting?'inline-block':'none';
-  if (hasExisting) {
+  const isDecl = Drive.isDeclaration(txId);
+  const summaryEl = document.getElementById('modalDeclSummary');
+  summaryEl.style.display = 'none';
+  // The missing receipt option is offered when there's nothing attached yet, or
+  // a declaration already exists (so it can be redone). A real receipt must be
+  // removed first.
+  const missingBtn = document.getElementById('missingReceiptBtn');
+  missingBtn.style.display = (!hasExisting || isDecl) ? 'block' : 'none';
+  missingBtn.textContent = isDecl ? '⚠️ Redo the missing receipt declaration' : '⚠️ Missing receipt — fill in a declaration instead';
+  if (isDecl) {
+    const r = Drive.state.receipts[txId];
+    const d = r.declaration || {};
+    summaryEl.innerHTML = `<strong>⚠️ Missing receipt declaration</strong>
+      ${d.declaredBy ? `Declared by ${escHtml(d.declaredBy)}${d.submittedAtDisplay ? ' on ' + escHtml(d.submittedAtDisplay) : ''}<br/>` : ''}
+      ${d.reason ? `Reason: ${escHtml(d.reason)}<br/>` : ''}
+      <a href="https://drive.google.com/file/d/${r.fileId}/view" target="_blank" rel="noopener">Open declaration PDF →</a>
+      <div style="margin-top:6px;">If the receipt turns up, attach it above — it will replace this declaration.</div>`;
+    summaryEl.style.display = 'block';
+  } else if (hasExisting) {
     Drive.getReceiptDataUrl(txId).then(url => { if(url) showModalPreview(url, Drive.state.receipts[txId]?.filename||'receipt'); });
   }
   document.getElementById('receiptModal').classList.add('show');
+}
+
+// ─── Missing receipt declaration ──────────────────────────────────────────────
+const DECL_MIN = { vendor: 2, purpose: 10, itemDesc: 3, reason: 20 };
+let declTx = null; // { id, payee, date, amount, currency }
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+function openDeclarationForm() {
+  if (!modalTxId) return;
+  const tx = allTransactions.find(t => t.id === modalTxId) || cashTransactions.find(t => t.id === modalTxId);
+  declTx = {
+    id: modalTxId,
+    payee: tx?.payee_name || modalPayee || '',
+    date: tx?.date || '',
+    amount: tx ? Math.abs(tx.amount / 1000) : null,
+    currency: tx?.currency || 'GBP',
+  };
+  // Nothing is pre-filled: the support worker has to type every answer.
+  ['declDate','declAmount','declVendor','declPurpose','declReason','declName'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('declConfirm').checked = false;
+  document.getElementById('declItems').innerHTML = '';
+  addDeclItem();
+  document.getElementById('declError').innerHTML = '';
+  document.querySelectorAll('#declModal .decl-field').forEach(f => f.classList.remove('invalid'));
+  document.getElementById('declCurSym').textContent = sym(declTx.currency);
+  document.getElementById('declTxInfo').textContent =
+    `Bank record: ${declTx.payee || '—'} · ${declTx.date || '—'} · ${declTx.amount != null ? sym(declTx.currency) + declTx.amount.toFixed(2) : '—'}`;
+  document.getElementById('declDate').max = new Date().toISOString().slice(0, 10);
+  updateDeclChecks();
+  document.getElementById('receiptModal').classList.remove('show');
+  document.getElementById('declModal').classList.add('show');
+  document.getElementById('declModal').scrollTop = 0;
+}
+
+function closeDeclarationForm(reopenReceipt = true) {
+  document.getElementById('declModal').classList.remove('show');
+  if (reopenReceipt) document.getElementById('receiptModal').classList.add('show');
+}
+
+function addDeclItem() {
+  const row = document.createElement('div');
+  row.className = 'item-row';
+  row.innerHTML = `<input type="text" class="decl-item-desc" placeholder="Item" autocomplete="off"/>
+    <input type="number" class="decl-item-price" step="0.01" min="0" inputmode="decimal" placeholder="Price"/>
+    <button type="button" title="Remove item" onclick="removeDeclItem(this)">✕</button>`;
+  row.querySelectorAll('input').forEach(i => i.addEventListener('input', updateDeclChecks));
+  document.getElementById('declItems').appendChild(row);
+}
+
+function removeDeclItem(btn) {
+  const rows = document.querySelectorAll('#declItems .item-row');
+  if (rows.length <= 1) { rows[0].querySelectorAll('input').forEach(i => i.value = ''); }
+  else btn.closest('.item-row').remove();
+  updateDeclChecks();
+}
+
+function readDeclItems() {
+  return [...document.querySelectorAll('#declItems .item-row')].map(r => ({
+    description: r.querySelector('.decl-item-desc').value.trim(),
+    price: Math.round(parseFloat(r.querySelector('.decl-item-price').value) * 100) / 100,
+  })).filter(it => it.description || !isNaN(it.price));
+}
+
+// Live feedback: character counts, running item total, and mismatch warnings.
+function updateDeclChecks() {
+  if (!declTx) return;
+  const s = sym(declTx.currency);
+  const counter = (inputId, countId, min) => {
+    const n = document.getElementById(inputId).value.trim().length;
+    const el = document.getElementById(countId);
+    el.textContent = n < min ? `${n} / at least ${min} characters` : `${n} characters`;
+    el.classList.toggle('short', n < min);
+  };
+  counter('declPurpose', 'declPurposeCount', DECL_MIN.purpose);
+  counter('declReason', 'declReasonCount', DECL_MIN.reason);
+
+  const amount = parseFloat(document.getElementById('declAmount').value);
+  const total = readDeclItems().reduce((t, it) => t + (isNaN(it.price) ? 0 : it.price), 0);
+  const totalEl = document.getElementById('declItemsTotal');
+  const mismatch = !isNaN(amount) && Math.abs(total - amount) > 0.001;
+  totalEl.innerHTML = `<span>Items total</span><span>${s}${total.toFixed(2)}${mismatch ? ` — should be ${s}${amount.toFixed(2)}` : ''}</span>`;
+  totalEl.classList.toggle('mismatch', mismatch);
+
+  const amtWarn = document.getElementById('declAmountWarn');
+  if (!isNaN(amount) && declTx.amount != null && Math.abs(amount - declTx.amount) > 0.001) {
+    amtWarn.textContent = `The bank record shows ${s}${declTx.amount.toFixed(2)}. If that's right, correct this. If not, it will be flagged on the declaration.`;
+    amtWarn.style.display = 'block';
+  } else amtWarn.style.display = 'none';
+
+  const date = document.getElementById('declDate').value;
+  const dateWarn = document.getElementById('declDateWarn');
+  if (date && declTx.date && date !== declTx.date) {
+    dateWarn.textContent = `The bank record date is ${declTx.date}. It will be flagged on the declaration if this is different.`;
+    dateWarn.style.display = 'block';
+  } else dateWarn.style.display = 'none';
+}
+
+async function submitDeclaration() {
+  if (!declTx) return;
+  const val = id => document.getElementById(id).value.trim();
+  const amount = Math.round(parseFloat(val('declAmount')) * 100) / 100;
+  const items = readDeclItems();
+  const total = Math.round(items.reduce((t, it) => t + (isNaN(it.price) ? 0 : it.price), 0) * 100) / 100;
+
+  const problems = [];
+  const bad = new Set();
+  const today = new Date().toISOString().slice(0, 10);
+  if (!val('declDate')) { problems.push('Enter the date of the expense.'); bad.add('df-date'); }
+  else if (val('declDate') > today) { problems.push('The date cannot be in the future.'); bad.add('df-date'); }
+  if (!(amount > 0)) { problems.push('Enter the expense amount.'); bad.add('df-amount'); }
+  if (val('declVendor').length < DECL_MIN.vendor) { problems.push('Enter the name of the vendor.'); bad.add('df-vendor'); }
+  if (val('declPurpose').length < DECL_MIN.purpose) { problems.push(`Purpose of expense needs at least ${DECL_MIN.purpose} characters.`); bad.add('df-purpose'); }
+  if (!items.length) { problems.push('List at least one item.'); bad.add('df-items'); }
+  items.forEach((it, i) => {
+    if (it.description.length < DECL_MIN.itemDesc) { problems.push(`Item ${i + 1}: describe what was bought.`); bad.add('df-items'); }
+    if (!(it.price > 0)) { problems.push(`Item ${i + 1}: enter a price.`); bad.add('df-items'); }
+  });
+  if (items.length && amount > 0 && Math.abs(total - amount) > 0.001) {
+    problems.push(`The item prices add up to ${sym(declTx.currency)}${total.toFixed(2)}, not ${sym(declTx.currency)}${amount.toFixed(2)}.`); bad.add('df-items');
+  }
+  if (val('declReason').length < DECL_MIN.reason) { problems.push(`Reason why there is no receipt needs at least ${DECL_MIN.reason} characters.`); bad.add('df-reason'); }
+  if (!/\S+\s+\S+/.test(val('declName'))) { problems.push('Enter your full name (first and last name).'); bad.add('df-name'); }
+  if (!document.getElementById('declConfirm').checked) { problems.push('Tick the box to confirm the information is accurate.'); bad.add('df-confirm'); }
+
+  document.querySelectorAll('#declModal .decl-field').forEach(f => f.classList.toggle('invalid', bad.has(f.id)));
+  const errEl = document.getElementById('declError');
+  if (problems.length) {
+    errEl.innerHTML = `<div class="error-msg"><strong>Please fix the following:</strong><br/>${problems.map(escHtml).join('<br/>')}</div>`;
+    const first = document.querySelector('#declModal .decl-field.invalid');
+    if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  errEl.innerHTML = '';
+
+  showLoading('Saving declaration to Drive...');
+  try {
+    await Drive.submitDeclaration(declTx.id, {
+      payee: declTx.payee,
+      txDate: declTx.date,
+      txAmount: declTx.amount,
+      txCurrency: declTx.currency,
+      declaration: {
+        expenseDate: val('declDate'),
+        amount,
+        currency: declTx.currency,
+        vendor: val('declVendor'),
+        purpose: val('declPurpose'),
+        items,
+        reason: val('declReason'),
+        declaredBy: val('declName'),
+        confirmed: true,
+      },
+    });
+    hideLoading();
+    closeDeclarationForm(false);
+    closeReceiptModal();
+    declTx = null;
+    renderTable();
+    if (typeof renderCashList === 'function') renderCashList();
+  } catch (e) {
+    hideLoading();
+    errEl.innerHTML = `<div class="error-msg">Could not save: ${escHtml(e.message)}</div>`;
+  }
 }
 function closeReceiptModal() { document.getElementById('receiptModal').classList.remove('show'); modalTxId=null; }
 function showModalPreview(dataUrl, filename) {
@@ -803,6 +1096,8 @@ document.addEventListener('DOMContentLoaded', () => {
   dz.addEventListener('dragleave', ()=>dz.classList.remove('drag-over'));
   dz.addEventListener('drop', e=>{e.preventDefault();dz.classList.remove('drag-over');if(e.dataTransfer.files[0]) handleModalFile(e.dataTransfer.files[0]);});
   document.getElementById('receiptModal').addEventListener('click', e=>{if(e.target===document.getElementById('receiptModal')) closeReceiptModal();});
+  ['declDate','declAmount','declPurpose','declReason'].forEach(id => document.getElementById(id).addEventListener('input', updateDeclChecks));
+  document.getElementById('declModal').addEventListener('input', e => e.target.closest('.decl-field')?.classList.remove('invalid'));
   document.addEventListener('paste', e=>{
     if (!document.getElementById('receiptModal').classList.contains('show')) return;
     for (const item of e.clipboardData?.items||[]) { if(item.type.startsWith('image/')) { handleModalFile(item.getAsFile()); break; } }
@@ -834,7 +1129,7 @@ function renderCashList() {
       <span style="font-family:var(--mono)">${c.date}</span><span>${c.payee_name}</span>
       <span style="color:var(--text-2)">${c.category_name||'—'}</span><span style="color:var(--text-2)">${c.memo||''}</span>
       <span style="font-family:var(--mono)">£${Math.abs(c.amount/1000).toFixed(2)}</span>
-      <span style="font-size:11px;color:var(--text-3)">${Drive.state.receipts[c.id]?'🧾':'No receipt'}</span>
+      <span style="font-size:11px;color:var(--text-3)">${Drive.isDeclaration(c.id)?'⚠️ Declaration':Drive.state.receipts[c.id]?'🧾':'No receipt'}</span>
       <button onclick="openReceiptModal('${c.id}','${c.payee_name}',${!!Drive.state.receipts[c.id]})">📎</button>
       <button class="danger" onclick="removeCash('${c.id}')">Remove</button>
     </div>`).join('');
